@@ -1,20 +1,28 @@
-# PUKEY GODDESS SHOT TRICK — Video Fix
+# PUKEY GODDESS SHOT TRICK — CrossOver & NotProton Video Fix
 
-Fixes missing videos and freezes after the first drink on macOS with CrossOver or NotProton. Requires Python 3. In-game verification is pending.
+Fixes missing videos (Femme Soule disappearing and the game stopping after the first drink) in **PUKEY GODDESS SHOT TRICK** on Mac via CrossOver or NotProton.
 
-[Download the installer ZIP](https://github.com/Bejukoro/pukey-crossover-video-fix/archive/refs/heads/main.zip)
+[Download the installer ZIP](https://github.com/Bejukoro/pukey-crossover-video-fix/archive/refs/heads/main.zip) · [Original CrossOver release](https://github.com/Litehubs/pukey-crossover-video-fix/releases/download/v0.3.0/PUKEY-CrossOver-video-fix-v0.3.0.zip) · [Инструкция на русском](README.ru.md)
+
+**v0.3.0 pre-release** includes beiwater’s fix for resolution changes and adds checks for missing frame dimensions. In-game verification of this build is pending. To upgrade from v0.2.0, close the game and run the new installer once. Use the new uninstaller for rollback.
+
+You need Python 3 on your Mac and the game installed in Windows Steam inside a CrossOver bottle or in Steam for Mac with NotProton.
 
 ## Quick Setup
 
-1. Install the game and launch it once using your preferred setup.
-   - **CrossOver** — Use Windows Steam inside a CrossOver bottle.
-   - **NotProton** — Use Steam for macOS with NotProton selected for the game.
-2. Quit the game and close any running CrossOver or Wine sessions.
-3. Unzip the download, double-click **Install Fix.command** and select your platform if prompted.
-4. Launch the game from the same Steam installation.
+1. Download and unzip the installer ZIP above.
+2. Quit the game (for NotProton, launch it once first and close all Wine sessions). Double-click **`Install Fix.command`** in the extracted folder and select your platform if prompted.
+3. Launch the game from Windows Steam in CrossOver or Steam for Mac with NotProton.
+
+To run the installer in Terminal, open the extracted folder in Terminal and run `bash "Install Fix.command"`.
 
 ## Uninstall
 
-Quit the game and close any running CrossOver or Wine sessions. Double-click **Uninstall Fix.command** and select the same platform if prompted.
+Quit the game (and all Wine sessions for NotProton) and double-click **`Uninstall Fix.command`** if you used the installer. Select the same platform if prompted. If you installed the fix manually, select the game's shipping EXE in **Wine Configuration → Applications** and remove the `version` override you added under **Libraries**, or restore its previous value. Remove the two DLLs you copied beside that EXE.
 
-Based on [Litehubs’ CrossOver fix](https://github.com/Litehubs/pukey-crossover-video-fix), [MacGameFix](https://github.com/MathiasKowoll/MacGameFix) and [ue5-media-wine-fix](https://github.com/makabaka1880/ue5-media-wine-fix) · [GPL-3.0](LICENSE)
+On CrossOver, the installer saves the game's previous `version` setting so the uninstaller can restore it. Uninstall uses the record from the original installation and respects later edits to the setting.
+
+---
+
+*If Steam updates or verifies the game files later, just run `Install Fix.command` again.*  
+*Based on [MacGameFix](https://github.com/MathiasKowoll/MacGameFix) and [ue5-media-wine-fix](https://github.com/makabaka1880/ue5-media-wine-fix) · [GPL-3.0](LICENSE)*
