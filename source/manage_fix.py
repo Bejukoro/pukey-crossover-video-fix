@@ -689,9 +689,160 @@ def cmd_status(args: argparse.Namespace) -> None:
         inspect_fix_log(target.bottle_dir)
 
 
+def use_notproton(args: argparse.Namespace, home: Path) -> bool:
+    if args.platform:
+        return args.platform == "notproton"
+    # Preserve the old CLI default for automation and explicit bottle selection.
+    if args.bottle or args.yes or not args.pause or not home.is_dir():
+        return False
+    choice = input("Select platform: 1) CrossOver  2) NotProton  [Enter to cancel]: ").strip()
+    if choice not in ("1", "2"):
+        raise FixError("Cancelled without changes.")
+    return choice == "2"
+
+
+NP_ID = "4150720"
+NP_FOLDER = "PUKEY_GODDESS_SHOT_TRICK"
+NP_KEY = ("[" + REG_KEY[5:].replace("\\", "\\\\") + "]").encode()
+NP_VALUE = b'"version"="native,builtin"'
+
+
+def np_target(steam: Path) -> GameTarget:
+    libraries = {steam.resolve()}
+    vdf = steam / "steamapps/libraryfolders.vdf"
+    if vdf.is_file():
+        for name in re.findall(r'"path"\s+"([^"]+)"', vdf.read_text()):
+            if Path(name).is_absolute():
+                libraries.add(Path(name).resolve())
+    games = []
+    for library in libraries:
+        apps = library / "steamapps"
+        manifest = apps / f"appmanifest_{NP_ID}.acf"
+        if not manifest.is_file():
+            continue
+        text = manifest.read_text()
+        if (re.findall(r'(?i)"appid"\s+"([^"]+)"', text) != [NP_ID] or
+                re.findall(r'(?i)"installdir"\s+"([^"]+)"', text) != [NP_FOLDER]):
+            raise FixError("Unexpected PUKEY Steam manifest.")
+        data = apps / "compatdata" / NP_ID
+        exe = apps / "common" / NP_FOLDER / GAME_SUBPATH
+        if not exe.is_file() or not (data / "notproton-build").is_file():
+            raise FixError("Launch PUKEY with NotProton once, then quit the game.")
+        for path in (exe, data / "pfx/user.reg"):
+            if path.resolve() != path or not path.is_file():
+                raise FixError(f"Missing or linked path: {path}")
+        games.append(GameTarget(NP_ID, data / "pfx", exe))
+    if len(games) != 1:
+        raise FixError("Expected exactly one Steam installation of PUKEY (4150720).")
+    return games[0]
+
+
+def np_registry(raw: bytes, remove: bool) -> bytes:
+    if not raw.startswith(b"WINE REGISTRY Version 2\n"):
+        raise FixError("Unknown Wine registry format.")
+    # Wine adds timestamps and #time metadata when rewriting the file.
+    sections = list(re.finditer(rb"(?im)^" + re.escape(NP_KEY) +
+                               rb"[^\n]*\n(?:[^\[\n][^\n]*\n|\n)*", raw))
+    if raw.lower().count(NP_KEY.lower()) != len(sections) or len(sections) > 1:
+        raise FixError("Ambiguous Wine settings.")
+    if not sections:
+        if remove:
+            return raw
+        pos = raw.find(b"\n[")
+        if pos < 0:
+            raise FixError("Missing Wine registry sections.")
+        return raw[:pos+1] + NP_KEY + b"\n" + NP_VALUE + b"\n\n" + raw[pos+1:]
+    section = sections[0]
+    lines = section.group().splitlines(keepends=True)
+    values = [line for line in lines[1:] if line.lower().startswith(b'"version"')]
+    if values != [NP_VALUE + b"\n"]:
+        raise FixError("Existing per-game overrides differ. No settings changed.")
+    if not remove:
+        return raw
+    keep = [line for line in lines[1:] if line not in values]
+    replacement = b"".join(lines[:1] + keep) if any(
+        line.strip() and not line.startswith(b"#time=") for line in keep) else b""
+    return raw[:section.start()] + replacement + raw[section.end():]
+
+
+def manage_notproton(action: str, steam: Path) -> None:
+    target = np_target(steam)
+    folder = target.win64_dir
+    reg = target.bottle_dir / "user.reg"
+    state = folder / ".pukey-notproton.json"
+    files = {folder / "version_real.dll": target.system32_version_dll,
+             folder / "version.dll": PATCH_DLL_PATH}
+    print(f"PUKEY ({NP_ID}): {folder}")
+    for path in [state, *files]:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise FixError(f"Unsafe destination: {path}")
+    raw = reg.read_bytes()
+    installed = state.exists()
+    if installed:
+        try:
+            hashes = json.loads(state.read_text())
+        except ValueError as err:
+            raise FixError("Invalid patch record.") from err
+        if not isinstance(hashes, dict) or set(hashes) != {p.name for p in files}:
+            raise FixError("Unexpected patch record.")
+        for path in files:
+            if path.exists() and sha256_file(path) != hashes[path.name]:
+                raise FixError(f"Modified file preserved: {path}")
+    elif any(path.exists() for path in files) or NP_KEY.lower() in raw.lower():
+        raise FixError("Existing DLL or Wine settings found. Refusing to overwrite.")
+    if action == "status" or (action == "install" and installed):
+        if installed and (not all(p.exists() for p in files) or np_registry(raw, False) != raw):
+            raise FixError("Incomplete patch. Uninstall before reinstalling.")
+        print("Installed." if installed else "Not installed.")
+        return
+    if action == "uninstall" and not installed:
+        print("Already uninstalled.")
+        return
+    ensure_game_not_running()
+    if subprocess.run(["pgrep", "-ix", "wineserver.*"], capture_output=True).returncode != 1:
+        raise FixError("Quit Wine and NotProton games and wait for wineserver to exit.")
+    removing = action == "uninstall"
+    updated = np_registry(raw, removing)
+    if not removing:
+        if not PATCH_DLL_PATH.is_file() or sha256_file(PATCH_DLL_PATH) != expected_patch_sha256():
+            raise FixError("Missing or invalid version.dll.")
+        verify_exports_compatible(PATCH_DLL_PATH, target.system32_version_dll)
+        hashes = {dst.name: sha256_file(src) for dst, src in files.items()}
+    with tempfile.TemporaryDirectory(dir=reg.parent) as tmp:
+        new = Path(tmp) / "user.reg"
+        new.write_bytes(updated)
+        new.chmod(reg.stat().st_mode & 0o777)
+        created = []
+        try:
+            if not removing:
+                for dst, src in files.items():
+                    with src.open("rb") as reader, dst.open("xb") as writer:
+                        created.append(dst)
+                        shutil.copyfileobj(reader, writer)
+                    if sha256_file(dst) != hashes[dst.name]:
+                        raise FixError("DLL copy verification failed.")
+                with state.open("x") as record:
+                    created.append(state)
+                    json.dump(hashes, record)
+            if reg.read_bytes() != raw:
+                raise FixError("Wine registry changed. Please retry.")
+            if updated != raw:
+                new.replace(reg)
+        except BaseException:
+            for path in reversed(created):
+                path.unlink(missing_ok=True)
+            raise
+    if removing:
+        for path in reversed(files):
+            path.unlink(missing_ok=True)
+        state.unlink()
+    print("Uninstalled." if removing else "Installed. Launch PUKEY from Steam.")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=f"{GAME_NAME} CrossOver fix manager")
+    parser = argparse.ArgumentParser(description=f"{GAME_NAME} CrossOver / NotProton fix manager")
     parser.add_argument("action", choices=["install", "uninstall", "status"])
+    parser.add_argument("--platform", choices=["crossover", "notproton"], help="Select installer backend")
     parser.add_argument("--bottle", help="CrossOver bottle name")
     parser.add_argument("--yes", action="store_true", help="Non-interactive mode")
     parser.add_argument("--pause", action="store_true", help="Wait for Return before exiting")
@@ -699,13 +850,18 @@ def main() -> int:
 
     exit_code = 0
     try:
-        if args.action == "install":
+        home = Path.home() / "Library/Application Support/notproton"
+        if args.bottle and args.platform == "notproton":
+            raise FixError("--bottle only applies to CrossOver.")
+        if use_notproton(args, home):
+            manage_notproton(args.action, home.parent / "Steam")
+        elif args.action == "install":
             cmd_install(args)
         elif args.action == "uninstall":
             cmd_uninstall(args)
         else:
             cmd_status(args)
-    except FixError as err:
+    except (FixError, OSError, EOFError) as err:
         print(f"\nERROR: {err}\n", file=sys.stderr)
         exit_code = 1
     except KeyboardInterrupt:
